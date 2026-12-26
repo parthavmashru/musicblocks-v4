@@ -7,6 +7,7 @@ import {
     EXTRACTED_TOWER_OFFSET_X,
     useWorkspaceStore,
 } from './workspace';
+import { useWorkspaceScaleStore } from './scale';
 import { useBrickLayoutStore } from './brick';
 import { useWorkspaceHistoryStore } from '@/stores/history';
 import {
@@ -674,7 +675,7 @@ describe('Workspace Store Collision Space', () => {
         });
     });
 
-    describe('importWorkspace', () => {
+    describe('workspace imports', () => {
         /** A payload as it would arrive from a file: exported, then through JSON text. */
         function payload() {
             return JSON.parse(
@@ -716,6 +717,142 @@ describe('Workspace Store Collision Space', () => {
         beforeEach(() => {
             act(() => {
                 useBrickLayoutStore.setState({ coords: {}, mounted: {}, positioned: {} });
+            });
+        });
+
+        describe('mergeWorkspace', () => {
+            beforeEach(() => useWorkspaceHistoryStore.getState().clear());
+            afterEach(() => {
+                useWorkspaceHistoryStore.getState().clear();
+                useWorkspaceScaleStore.getState().reset();
+            });
+
+            it('clears a wide statement before its layout coordinates arrive', () => {
+                const root = makeEmptyStatement('head', 0);
+                const tail = makeEmptyStatement('wide', 0);
+                root.next = tail;
+                tail.prev = root;
+                tail.model.widgetDims = { w: 800, h: 20 };
+                tail.model.computeDims();
+                const store = useWorkspaceStore.getState();
+                store.createTower({ id: 'old', root, position: { x: 300, y: 20 } });
+                store.mergeWorkspace(payload());
+                const [, added] = Object.values(useWorkspaceStore.getState().towers);
+                expect(added.position.x).toBeGreaterThan(300 + tail.model.dims.w);
+            });
+
+            it('does not record a zoom between consecutive merges as an extra edit', () => {
+                const store = useWorkspaceStore.getState();
+                const history = useWorkspaceHistoryStore.getState();
+                store.mergeWorkspace(payload());
+                useWorkspaceScaleStore.getState().setLevel(3);
+                for (const tower of Object.values(useWorkspaceStore.getState().towers)) {
+                    for (const node of listNodes(tower.root)) node.model.scaleLevel = 3;
+                }
+                store.mergeWorkspace(payload());
+                history.undo();
+                expect(store.exportWorkspace().towers).toHaveLength(1);
+                history.undo();
+                expect(store.exportWorkspace().towers).toHaveLength(0);
+                history.redo();
+                expect(store.exportWorkspace().towers).toHaveLength(1);
+                history.redo();
+                expect(store.exportWorkspace().towers).toHaveLength(2);
+            });
+
+            it('preserves the live graph, selection, layout and collision points', () => {
+                const [id] = setupSettled();
+                useWorkspaceStore.getState().selectBrick(id);
+                const before = useWorkspaceStore.getState();
+                const layout = useBrickLayoutStore.getState();
+                const probe = { id: -1, x: 100, y: 100, w: 10, h: 10 };
+                before.statementCollisionSpace.createObjects([{ ...probe, id: 12345 }]);
+
+                before.mergeWorkspace(payload());
+
+                const after = useWorkspaceStore.getState();
+                expect(after.towers.existing).toBe(before.towers.existing);
+                expect(after.selectedBrickId).toBe(id);
+                expect(useBrickLayoutStore.getState()).toBe(layout);
+                expect(after.statementConnectors).toBe(before.statementConnectors);
+                expect(after.argumentConnectors).toBe(before.argumentConnectors);
+                expect(after.statementCollisionSpace.checkCollision(probe)).toContain(12345);
+                expect(after.argumentCollisionSpace).toBe(before.argumentCollisionSpace);
+            });
+
+            it('translates the group beyond measured content at the active scale', () => {
+                const [id] = setupSettled();
+                useBrickLayoutStore.getState().setCoords(id, { x: 900, y: 20 });
+                useWorkspaceScaleStore.getState().setLevel(3);
+                const project = exportWorkspace({
+                    a: { id: 'a', position: { x: 80, y: 40 }, root: statementTreeWithNesting },
+                    b: { id: 'b', position: { x: -20, y: 70 }, root: makeEmptyValue('b') },
+                });
+                useWorkspaceStore.getState().mergeWorkspace(project);
+                const [, a, b] = Object.values(useWorkspaceStore.getState().towers);
+                expect(b.position.x).toBeGreaterThan(900 + statementTreeNoNesting.model.dims.w);
+                expect(a.position).toEqual({ x: b.position.x + 100, y: 40 });
+                expect(b.position.y).toBe(70);
+                for (const tower of [a, b]) {
+                    for (const node of listNodes(tower.root)) expect(node.model.scaleLevel).toBe(3);
+                }
+            });
+
+            it('repeatedly merges and re-exports independent nested graphs', () => {
+                const store = useWorkspaceStore.getState();
+                const source = payload();
+                store.mergeWorkspace(source);
+                store.mergeWorkspace(source);
+                const [first, second] = Object.values(useWorkspaceStore.getState().towers);
+                expect(first.position).toEqual({ x: 10, y: 20 });
+                expect(second.position.x).toBeGreaterThan(first.position.x);
+                expect(second.id).not.toBe(first.id);
+                const exported = store.exportWorkspace();
+                expect(Object.keys(exported.nodes)).toHaveLength(
+                    2 * Object.keys(source.nodes).length,
+                );
+                for (const node of listNodes(second.root)) {
+                    if (node.kind === 'value') continue;
+                    for (const arg of node.args) {
+                        if (arg && arg.kind !== 'statement') expect(arg.parent).toBe(node);
+                    }
+                    if (node.kind !== 'statement') continue;
+                    if (node.next?.kind === 'statement') expect(node.next.prev).toBe(node);
+                    if (node.nestedNext?.kind === 'statement')
+                        expect(node.nestedNext.prev).toBeNull();
+                }
+            });
+
+            it('undoes and redoes exactly one merge even after an unsaved edit', () => {
+                const history = useWorkspaceHistoryStore.getState();
+                history.init();
+                setupSettled();
+                const store = useWorkspaceStore.getState();
+                const before = store.exportWorkspace();
+                store.mergeWorkspace(payload());
+                const merged = store.exportWorkspace();
+                store.mergeWorkspace(payload());
+                history.undo();
+                expect(store.exportWorkspace()).toEqual(merged);
+                history.undo();
+                expect(store.exportWorkspace()).toEqual(before);
+                history.redo();
+                expect(store.exportWorkspace()).toEqual(merged);
+            });
+
+            it('rejects malformed and unsupported payloads before touching any store', () => {
+                setupSettled();
+                const before = useWorkspaceStore.getState();
+                const layout = useBrickLayoutStore.getState();
+                const history = useWorkspaceHistoryStore.getState();
+                const broken = payload();
+                broken.towers[0].rootNodeId = 'missing';
+                for (const invalid of [broken, { ...payload(), version: 999 }]) {
+                    expect(() => before.mergeWorkspace(invalid)).toThrow();
+                    expect(useWorkspaceStore.getState()).toBe(before);
+                    expect(useBrickLayoutStore.getState()).toBe(layout);
+                    expect(useWorkspaceHistoryStore.getState()).toBe(history);
+                }
             });
         });
 

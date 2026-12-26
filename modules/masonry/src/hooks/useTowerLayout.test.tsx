@@ -12,6 +12,7 @@ import type { TowerNode } from '@/@types/tower.types';
 
 import { makeEmptyStatement } from '@/mocks/tower';
 import { useBrickLayoutStore } from '@/stores/brick';
+import { useWorkspaceHistoryStore } from '@/stores/history';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 import { useTowerLayout } from './useTowerLayout';
@@ -102,6 +103,30 @@ afterEach(() => {
 });
 
 // -------------------------------------------------------------------------------------------------
+
+it('keeps consecutive imports clear when the original tower measures after both merges', async () => {
+  const store = useWorkspaceStore.getState();
+  const root = makeEmptyStatement('late', 0);
+  store.createTower({ id: 'old', root, position: ORIGIN });
+  const project = store.exportWorkspace();
+  store.mergeWorkspace(project);
+  store.mergeWorkspace(project);
+  const [, provisional] = Object.values(useWorkspaceStore.getState().towers);
+  root.model.widgetDims = { w: 800, h: 20 };
+  render(<LayoutHarness />);
+  await settle();
+
+  const [old, a, b] = Object.values(useWorkspaceStore.getState().towers);
+  const right = ORIGIN.x + root.model.dims.w;
+  expect(provisional.position.x).toBeLessThan(right);
+  expect(old.position).toEqual(ORIGIN);
+  expect(a.position.x).toBeGreaterThan(right);
+  expect(b.position.x).toBeGreaterThan(a.position.x + a.root.model.dims.w);
+  for (const tower of [a, b]) {
+    expect(coordsOf(tower.root.model.id)).toEqual(tower.position);
+  }
+  useWorkspaceHistoryStore.getState().clear();
+});
 
 describe('useTowerLayout with a folded cavity', () => {
   it('leaves the cavity dims collapsed while the brick is folded', async () => {

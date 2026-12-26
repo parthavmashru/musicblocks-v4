@@ -15,12 +15,15 @@ import {
     exportSubtree,
     exportWorkspace as exportWorkspaceUtil,
     importProject,
+    migrateProject,
     reconstructTowers,
     resolveIds,
 } from '@/utils/import-export';
 import type { ExportedProject, ImportIdStrategy } from '@/@types/import-export.types';
-import { cancelPlacement } from './importPlacement';
 import { useBrickLayoutStore } from '@/stores/brick';
+import { useWorkspaceHistoryStore } from '@/stores/history';
+import { useWorkspaceScaleStore } from '@/stores/scale';
+import { cancelPlacement, importOffset, watchPlacement } from './importPlacement';
 import { listNodes, listVisibleNodes, traverseTopDown } from '@/utils/tower-traversal';
 
 /** How far a duplicated tower sits from the tower it was copied from. */
@@ -270,9 +273,11 @@ export interface WorkspaceStore {
     exportWorkspace: () => ExportedProject;
     /**
      * Replaces the workspace with the project a payload describes, throwing it out unchanged if the
-     * payload is invalid. Merging into the current workspace is not supported yet.
+     * payload is invalid.
      */
     importWorkspace: (payload: unknown, strategy?: ImportIdStrategy) => void;
+    /** Appends a project at the active scale as one undoable workspace edit. */
+    mergeWorkspace: (payload: unknown) => void;
 }
 
 /**
@@ -786,6 +791,49 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
         },
 
         exportWorkspace: () => exportWorkspaceUtil(get().towers),
+
+        mergeWorkspace: (payload) => {
+            const project = migrateProject(payload);
+            if (!project.towers.length) return;
+
+            const { towers } = get();
+            const before = exportWorkspaceUtil(towers);
+            const occupied = [...Object.keys(towers), ...Object.keys(before.nodes)];
+            const incoming = reconstructTowers(project, resolveIds(project, 'remint', occupied));
+            const { level } = useWorkspaceScaleStore.getState();
+            const added = Object.values(incoming);
+            const { offset, settled } = importOffset(Object.values(towers), added);
+            for (const tower of added) {
+                tower.position.x += offset;
+                if (!Number.isFinite(tower.position.x) || !Number.isFinite(tower.position.y)) {
+                    throw new Error('mergeWorkspace: invalid tower position');
+                }
+                for (const node of listNodes(tower.root)) node.model.scaleLevel = level;
+            }
+
+            // Direct store edits may have happened since the last history snapshot.
+            const history = useWorkspaceHistoryStore.getState();
+            const saved = history.history[history.currentIndex];
+            // Zoom is view state. Normalize only the detached comparison copy.
+            if (saved) {
+                for (const node of Object.values(before.nodes)) {
+                    const prior = saved.nodes[node.id];
+                    if (prior) node.modelConfig.scaleLevel = prior.modelConfig.scaleLevel;
+                }
+            }
+            if (!saved || JSON.stringify(saved) !== JSON.stringify(before)) {
+                history.commit();
+            }
+            set({ towers: { ...towers, ...incoming } });
+            history.commit();
+            if (!settled) {
+                const step = useWorkspaceHistoryStore.getState();
+                watchPlacement(step.history[step.currentIndex], undefined, {
+                    existing: Object.keys(towers),
+                    added: Object.keys(incoming),
+                });
+            }
+        },
 
         importWorkspace: (payload, strategy) => {
             // Everything that can reject the payload happens first, and reads nothing from the
