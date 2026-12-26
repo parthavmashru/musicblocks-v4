@@ -3,6 +3,7 @@ import { subscribeWithSelector } from 'zustand/middleware';
 
 import type { ExportedProject } from '@/@types/import-export.types';
 import { useWorkspaceStore } from '@/stores/workspace';
+import { cancelPlacement, watchPlacement } from './importPlacement';
 import { exportWorkspace } from '@/utils/import-export';
 
 export interface WorkspaceHistoryStore {
@@ -55,6 +56,7 @@ export const useWorkspaceHistoryStore = create<WorkspaceHistoryStore>()(
                 const towers = useWorkspaceStore.getState().towers;
                 const current = exportWorkspace(towers);
 
+                const previous = get().history[get().currentIndex];
                 set((state) => {
                     // Drop any future states if we are committing a new action after an undo
                     const history = state.history.slice(0, state.currentIndex + 1);
@@ -66,6 +68,7 @@ export const useWorkspaceHistoryStore = create<WorkspaceHistoryStore>()(
 
                     return { history, currentIndex: history.length - 1 };
                 });
+                watchPlacement(current, previous);
             } catch (e) {
                 console.error('history.commit: failed to snapshot workspace', e);
             }
@@ -80,6 +83,7 @@ export const useWorkspaceHistoryStore = create<WorkspaceHistoryStore>()(
                     // 'preserve' strategy keeps the same brick IDs so React just updates their properties
                     useWorkspaceStore.getState().importWorkspace(prevState, 'preserve');
                     set({ currentIndex: nextIndex });
+                    watchPlacement(prevState);
                 } catch (e) {
                     console.error('history.undo: failed to restore workspace', e);
                 }
@@ -94,6 +98,7 @@ export const useWorkspaceHistoryStore = create<WorkspaceHistoryStore>()(
                 try {
                     useWorkspaceStore.getState().importWorkspace(nextState, 'preserve');
                     set({ currentIndex: nextIndex });
+                    watchPlacement(nextState);
                 } catch (e) {
                     console.error('history.redo: failed to restore workspace', e);
                 }
@@ -101,6 +106,7 @@ export const useWorkspaceHistoryStore = create<WorkspaceHistoryStore>()(
         },
 
         clear: () => {
+            cancelPlacement();
             set({ history: [], currentIndex: -1 });
         },
     })),

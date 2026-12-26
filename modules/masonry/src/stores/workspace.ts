@@ -19,6 +19,7 @@ import {
     resolveIds,
 } from '@/utils/import-export';
 import type { ExportedProject, ImportIdStrategy } from '@/@types/import-export.types';
+import { cancelPlacement } from './importPlacement';
 import { useBrickLayoutStore } from '@/stores/brick';
 import { listNodes, listVisibleNodes, traverseTopDown } from '@/utils/tower-traversal';
 
@@ -790,6 +791,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
             // Everything that can reject the payload happens first, and reads nothing from the
             // store: if this throws, the workspace below is still whole.
             const towers = importProject(payload, strategy);
+            cancelPlacement();
 
             const stale = Object.values(get().towers).flatMap((tower) =>
                 listNodes(tower.root).map((node) => node.model.id),
